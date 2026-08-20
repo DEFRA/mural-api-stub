@@ -26,6 +26,9 @@ class AppConfig(pydantic_settings.BaseSettings):
     default_widget_page_limit: int = 100
     default_workspace_id: str | None = None
     stub_token_expires_in: int = 900
+    stub_auth_code_expires_in: int = 300
+    stub_signing_key: str = "mural-api-stub-fake-oauth-signing-key"
+    stub_supported_scopes: str = "murals:read identity:read"
 
 
 _config: AppConfig | None = None
