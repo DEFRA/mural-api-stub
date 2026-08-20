@@ -1,5 +1,6 @@
 from typing import Any
 
+from app.access import service as access_service
 from app.contents import errors, pagination, store
 from app.murals import store as mural_store
 
@@ -10,16 +11,19 @@ class ContentsService:
     def __init__(
         self,
         contents_store: store.ContentsStore,
+        access: access_service.AccessService,
         default_page_limit: int,
         default_workspace_id: str | None,
     ) -> None:
         self._store = contents_store
+        self._access = access
         self._default_page_limit = default_page_limit
         self._default_workspace_id = default_workspace_id
 
     async def get_widgets(
         self,
         mural_id: str,
+        user_id: str,
         limit: int | None,
         cursor: str | None,
         widget_type: str | None,
@@ -38,6 +42,8 @@ class ContentsService:
 
         if widgets is None:
             raise errors.MuralNotFoundError(mural_id)
+
+        await self._access.require_member(mural_id, user_id)
 
         widgets = self._filter(widgets, widget_type, parent_id)
         effective_limit = limit or self._default_page_limit

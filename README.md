@@ -13,6 +13,9 @@ This is work-in-progress. See [To Do List](./TODO.md)
     - [Testing](#testing)
     - [Production Mode](#production-mode)
   - [API endpoints](#api-endpoints)
+    - [How identity and access work](#how-identity-and-access-work)
+    - [Example cURL requests](#example-curl-requests)
+  - [Pointing mural-mcp at the stub](#pointing-mural-mcp-at-the-stub)
   - [Custom Cloudwatch Metrics](#custom-cloudwatch-metrics)
   - [Pipelines](#pipelines)
     - [Dependabot](#dependabot)
@@ -180,13 +183,51 @@ uv run pytest
 
 ## API endpoints
 
+The stub exposes two separate surfaces.
+
+**`/api/public/v1/**` emulates the real Mural API.** Shapes follow
+[developers.mural.co](https://developers.mural.co/public/docs/oauth). Every mural endpoint
+requires a bearer token — there is no way to turn that off.
+
 | Endpoint                           | Method | Description                           |
 | :--------------------------------- | :----- | :------------------------------------ |
-| `GET: /health`                     | GET    | Health check endpoint                 |
-| `POST: /api/public/v1/authorization/oauth2/token` | POST | Fake OAuth2 token endpoint (stub tokens, no credential validation) |
-| `GET: /api/public/v1/murals/{id}`  | GET    | Get a mural (board)                   |
-| `GET: /api/public/v1/murals/{id}/widgets` | GET    | Get widgets in a mural with pagination |
-| `GET: /docs`                       | GET    | Automatic API Swagger docs            |
+| `/health`                          | GET    | Health check endpoint                 |
+| `/api/public/v1/authorization/oauth2/` | GET | Fake consent step — 302s back with an authorization code |
+| `/api/public/v1/authorization/oauth2/token` | POST | Token endpoint (`authorization_code` and `refresh_token` grants) |
+| `/api/public/v1/users/me`          | GET    | The token holder's identity (needs `identity:read`) |
+| `/api/public/v1/murals/{id}`       | GET    | Get a mural (board) (needs `murals:read`) |
+| `/api/public/v1/murals/{id}/widgets` | GET  | Get widgets in a mural with pagination (needs `murals:read`) |
+| `/docs`                            | GET    | Automatic API Swagger docs            |
+
+**`/stub/v1/**` is the control plane.** These routes have no counterpart in the real Mural
+API — they exist so the portal or a test script can configure the stub over HTTP. They are
+unauthenticated, on the assumption the stub is only reachable from an internal network.
+
+| Endpoint                           | Method | Description                           |
+| :--------------------------------- | :----- | :------------------------------------ |
+| `/stub/v1/users`                   | POST   | Register a stub user (idempotent on email) |
+| `/stub/v1/users`                   | GET    | List registered users                 |
+| `/stub/v1/users/{user_id}`         | DELETE | Remove a user                         |
+| `/stub/v1/murals/{mural_id}/members/{user_id}` | PUT    | Grant a user access to a mural |
+| `/stub/v1/murals/{mural_id}/members/{user_id}` | DELETE | Revoke that access            |
+| `/stub/v1/murals/{mural_id}/members` | GET  | List a mural's members                |
+
+### How identity and access work
+
+The stub models *identity* faithfully even though it validates no credentials:
+
+- **Nothing is seeded from fixtures.** Register users and grant murals at runtime through
+  `/stub/v1`.
+- **The authorize step picks the user.** Real Mural shows a consent screen; this stub never
+  returns a UI (the portal renders its own mock consent screen). Instead you name the
+  consenting user with the `stub_user` query parameter — an id or an email.
+- **The chosen user is carried through.** The authorization code, and every access and
+  refresh token minted from it, encode that user's id and granted scopes.
+- **Mural access is open until you restrict it.** A mural with no members granted is
+  readable by any authenticated user. Granting the first member switches it to
+  allow-listed — from then on only granted users can read it. Revoking every member
+  reopens it. This lets most tests and manual exploration skip membership setup
+  entirely, while still making the 403 path testable when you need it.
 
 ### Example cURL requests
 
@@ -201,20 +242,80 @@ Response (200):
 {"status": "ok"}
 ```
 
-#### OAuth2 token (fake)
-
-Real OAuth is out of scope for this stub (see [developers.mural.co/public/docs/oauth](https://developers.mural.co/public/docs/oauth)), but the MCP server calls Mural's token endpoint constantly to keep its 15-minute access token fresh. This endpoint returns freshly generated stub tokens for both `authorization_code` and `refresh_token` grants, without validating any credentials. It accepts either form-encoded or JSON request bodies.
+#### Register a user and grant them a mural
 
 ```bash
-# authorization_code grant (form-encoded)
-curl -s -X POST http://localhost:8085/api/public/v1/authorization/oauth2/token \
-  -d grant_type=authorization_code -d client_id=x -d client_secret=y \
-  -d code=abc -d redirect_uri=http://localhost/cb
+BASE=http://localhost:8085
 
-# refresh_token grant (JSON)
-curl -s -X POST http://localhost:8085/api/public/v1/authorization/oauth2/token \
+USER=$(curl -s -X POST $BASE/stub/v1/users \
   -H 'Content-Type: application/json' \
-  -d '{"grant_type":"refresh_token","refresh_token":"old"}'
+  -d '{"email":"alice@example.com","firstName":"Alice"}' | jq -r .id)
+
+curl -s -X PUT $BASE/stub/v1/murals/workspace1.board1/members/$USER
+```
+
+Registering returns the user (201), and is idempotent on `email` so setup scripts re-run
+cleanly:
+
+```json
+{
+  "id": "8f14e45fceea167a5a36dedd4bea2543",
+  "email": "alice@example.com",
+  "firstName": "Alice",
+  "lastName": null,
+  "type": "member",
+  "createdOn": "2026-08-16T10:00:00Z"
+}
+```
+
+Granting a mural returns 204. It is idempotent, and 404s if the user is not registered.
+
+#### Authorize (fake consent)
+
+Stands in for Mural's consent screen. Requires `client_id`, `redirect_uri`, `scope` and
+`response_type=code`, exactly as Mural does, plus `stub_user` to say who is consenting.
+PKCE parameters are accepted and ignored.
+
+```bash
+curl -s -i "$BASE/api/public/v1/authorization/oauth2/?client_id=c\
+&redirect_uri=http://localhost:8086/connect/mural/callback\
+&response_type=code&state=s1&scope=murals:read%20identity:read\
+&stub_user=alice@example.com"
+```
+
+Response (302), with an empty body:
+```
+Location: http://localhost:8086/connect/mural/callback?code=eyJhbGci...&state=s1
+```
+
+Add `stub_response=json` to get the code back directly instead of a redirect. This is the
+useful form for a portal driving the handshake server-side — the MCP callback expects an
+`X-User-Id` header that a browser redirect cannot carry.
+
+```json
+{
+  "code": "eyJhbGci...",
+  "state": "s1",
+  "redirect_uri": "http://localhost:8086/connect/mural/callback"
+}
+```
+
+Failures redirect back with an `error` parameter ([RFC 6749 §4.1.2.1](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2.1); Mural does not document its own behaviour here) — `access_denied` for an unknown
+`stub_user`, `invalid_scope`, `invalid_request`, `unsupported_response_type`. The exception
+is a missing or malformed `redirect_uri`, which is a 400 because there is nowhere safe to
+redirect to.
+
+#### OAuth2 token
+
+Accepts form-encoded or JSON bodies. Credentials are not validated; the code or refresh
+token is what carries identity.
+
+```bash
+# authorization_code grant
+curl -s -X POST $BASE/api/public/v1/authorization/oauth2/token \
+  -d grant_type=authorization_code -d code=$CODE \
+  -d redirect_uri=http://localhost:8086/connect/mural/callback \
+  -d client_id=c -d client_secret=y
 ```
 
 Response (200):
@@ -227,11 +328,50 @@ Response (200):
 }
 ```
 
-Error (400, unknown/missing `grant_type`):
+```bash
+# refresh_token grant
+curl -s -X POST $BASE/api/public/v1/authorization/oauth2/token \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"refresh_token","refresh_token":"..."}'
+```
+
+Response (200) — note there is **no** `refresh_token`, matching Mural. Refresh tokens do
+not expire and stay reusable, so the client keeps the one it already holds:
+```json
+{
+  "access_token": "...",
+  "token_type": "bearer",
+  "expires_in": 900
+}
+```
+
+Errors use the OAuth envelope (400):
 ```json
 {
   "error": "unsupported_grant_type",
   "error_description": "Unsupported grant_type: 'client_credentials'"
+}
+```
+`invalid_request` (missing parameter), `invalid_grant` (bad, expired, or mismatched code or
+refresh token) and `unsupported_grant_type` are all possible.
+
+#### Current user
+
+```bash
+curl -s -H "Authorization: Bearer $ACCESS" $BASE/api/public/v1/users/me
+```
+
+Response (200):
+```json
+{
+  "value": {
+    "id": "8f14e45fceea167a5a36dedd4bea2543",
+    "email": "alice@example.com",
+    "firstName": "Alice",
+    "lastName": null,
+    "type": "member",
+    "createdOn": "2026-08-16T10:00:00Z"
+  }
 }
 ```
 
@@ -239,7 +379,8 @@ Error (400, unknown/missing `grant_type`):
 
 ```bash
 # Retrieve a mural by ID (using workspace.board format or default workspace)
-curl http://localhost:8085/api/public/v1/murals/workspace1.board1
+curl -H "Authorization: Bearer $ACCESS" \
+  http://localhost:8085/api/public/v1/murals/workspace1.board1
 ```
 
 Response (200):
@@ -262,6 +403,8 @@ Error (404):
 ```
 
 #### Get mural widgets
+
+All examples need `-H "Authorization: Bearer $ACCESS"`, omitted below for brevity.
 
 ```bash
 # Get all widgets in a mural
@@ -326,6 +469,63 @@ Error (404):
   "message": "Mural not found: workspace1.missing"
 }
 ```
+
+#### Auth error responses
+
+These apply to every `/api/public/v1` endpoint other than the two OAuth ones.
+
+Error (401) — no `Authorization: Bearer` header, or a token that is malformed, expired, or
+signed with a different key:
+```json
+{
+  "code": "UNAUTHORIZED",
+  "message": "Missing or malformed bearer token"
+}
+```
+
+Error (403) — the token is valid but was not granted the scope the route needs:
+```json
+{
+  "code": "INSUFFICIENT_SCOPE",
+  "message": "Token is missing the required scope: murals:read"
+}
+```
+
+Error (403) — the mural has at least one member granted, and the token's user isn't
+one of them:
+```json
+{
+  "code": "FORBIDDEN",
+  "message": "You do not have access to mural: workspace1.board1"
+}
+```
+
+Existence is resolved before permission, so a mural that does not exist is a 404 rather
+than a 403 — easier to debug, and the distinction costs nothing in a stub.
+
+## Pointing mural-mcp at the stub
+
+Set `MURAL_API_BASE` in `mural-mcp`'s `.env`; every other Mural setting follows from it.
+
+```bash
+MURAL_API_BASE=http://localhost:8085/api
+```
+
+Under Docker Compose this must be a container-reachable host rather than `localhost`. Note
+also that `mural-mcp` defaults to `PORT=8086`, which collides with the host port this
+project's `compose.yaml` maps — check the two before running them side by side.
+
+Known friction worth being aware of:
+
+- `mural-mcp`'s `/connect/mural/callback` depends on a principal, which in the default
+  `REST_AUTH_MODE=trusted` means an `X-User-Id` header. A browser following this stub's 302
+  sends no such header, so drive the callback server-side (this is what
+  `stub_response=json` is for), or by hand:
+  `curl -H "X-User-Id: dev@example.com" "localhost:8086/connect/mural/callback?code=…&state=…"`.
+- `OAuthClient.exchange_code`/`refresh` call `raise_for_status()` without wrapping it, so a
+  400 `invalid_grant` from this stub surfaces as a 500 rather than a clean error.
+- `mural-mcp`'s VCR cassettes are pinned to `app.mural.co` URIs and are hand-written rather
+  than recorded, so they will not replay against the stub.
 
 ## Custom Cloudwatch Metrics
 
