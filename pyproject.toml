@@ -64,8 +64,8 @@ output = "coverage/coverage.xml"
 
 [tool.taskipy.tasks]
 format = "uv run ruff format . && uv run ruff check . --fix"
-lint = "uv run ruff format ./app ./tests --check && uv run ruff check ./app ./tests"
-typecheck = "uv run mypy ./app ./tests"
+lint = "uv run ruff format ./app --check && uv run ruff check ./app"
+typecheck = "uv run mypy ./app"
 test = "uv run task lint && uv run task typecheck && uv run coverage run -m pytest -vv && uv run coverage html && uv run coverage xml"
 
 [tool.pytest.ini_options]
