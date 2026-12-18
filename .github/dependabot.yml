@@ -1,0 +1,84 @@
+version: 2
+
+updates:
+  # Update Python packages (pyproject.toml / uv.lock)
+  - package-ecosystem: uv
+    directory: /
+    open-pull-requests-limit: 10
+
+    # Wait 7 days after release before raising an update
+    cooldown:
+      default-days: 7
+
+    # Group all package updates into one PR per run
+    groups:
+      uv:
+        patterns:
+          - '*'
+
+    # Schedule run every Monday, local time
+    schedule:
+      interval: weekly
+      day: monday
+      time: '10:30'
+      timezone: 'Europe/London'
+
+    versioning-strategy: increase
+
+    allow:
+      # Include direct pyproject.toml updates
+      - dependency-type: direct
+
+  # Update GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+
+    cooldown:
+      default-days: 7
+
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+
+    schedule:
+      interval: weekly
+      day: monday
+      time: '10:30'
+      timezone: 'Europe/London'
+
+  # Update Dockerfile base images
+  - package-ecosystem: docker
+    directory: /
+
+    cooldown:
+      default-days: 7
+
+    groups:
+      docker:
+        patterns:
+          - '*'
+
+    schedule:
+      interval: weekly
+      day: monday
+      time: '10:30'
+      timezone: 'Europe/London'
+
+  # Update Docker Compose images
+  - package-ecosystem: docker-compose
+    directory: /
+
+    cooldown:
+      default-days: 7
+
+    groups:
+      docker-compose:
+        patterns:
+          - '*'
+
+    schedule:
+      interval: weekly
+      day: monday
+      time: '10:30'
+      timezone: 'Europe/London'
