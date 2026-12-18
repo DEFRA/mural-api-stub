@@ -1,6 +1,6 @@
 services:
   floci:
-    image: floci/floci:1.5.19-compat@sha256:b604da97e8c481c407f8e8d3300a8317d68058ac757dfa2af15fd6c4e9d25c59
+    image: floci/floci:2.6.0-compat@sha256:fe5679d0dbc263b0084954366a59a05dbb59757b0b36f89c936d9e72f3cd2f9e
     ports:
       - '4567:4566'
     env_file:
@@ -21,7 +21,7 @@ services:
       - cdp-tenant
 
   mongodb:
-    image: mongo:7.0.28@sha256:4510cf3d7050003e958745adb25d2deb3fb907430716162d9cc1a92eda2a6047
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     networks:
       - cdp-tenant
     ports:
