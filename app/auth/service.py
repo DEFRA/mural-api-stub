@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 import secrets
 
 import jwt
@@ -20,11 +20,11 @@ class AuthService:
         self._expires_in = expires_in
 
     def issue_token(self) -> schemas.TokenResponse:
-        now = datetime.datetime.now(datetime.UTC)
+        now = dt.datetime.now(dt.UTC)
         access_token = jwt.encode(
             {
                 "iat": now,
-                "exp": now + datetime.timedelta(seconds=self._expires_in),
+                "exp": now + dt.timedelta(seconds=self._expires_in),
                 "jti": secrets.token_urlsafe(16),
             },
             _SIGNING_KEY,
